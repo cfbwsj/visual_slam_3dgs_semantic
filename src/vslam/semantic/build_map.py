@@ -1,17 +1,14 @@
 import argparse
 from pathlib import Path
 
-import clip
 import cv2
 import numpy as np
-import torch
-from PIL import Image
-from segment_anything import SamAutomaticMaskGenerator, sam_model_registry
 
 from vslam.common import backproject, make_K, nearest_pose, read_tum, transform, write_json, write_ply
 from vslam.config import load_config
 from vslam.data.association import read_associations
 from vslam.cli.run_vo import load_rgbd
+from vslam.semantic.schema import sha256
 
 
 def main():
@@ -28,6 +25,13 @@ def main():
     parser.add_argument("--voxel-size", type=float, default=0.03)
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
+    if min(args.max_frames, args.frame_stride, args.pixel_stride) < 1 or not np.isfinite(args.voxel_size) or args.voxel_size <= 0:
+        parser.error("帧数、采样间隔和体素大小必须大于零")
+
+    import clip
+    import torch
+    from PIL import Image
+    from segment_anything import SamAutomaticMaskGenerator, sam_model_registry
 
     cfg = load_config(args.config)
     root, out = Path(cfg["dataset"]["root"]), Path(args.out)
@@ -63,6 +67,9 @@ def main():
 
         bgr, depth = load_rgbd(root, row)
         rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        expected = (cfg["camera"]["height"], cfg["camera"]["width"])
+        if depth.shape != expected or rgb.shape[:2] != expected:
+            raise ValueError("RGB/深度尺寸与相机配置不一致，不能直接反投影")
 
         # SAM 的 generate() 返回 mask、区域面积和 predicted_iou。
         sam.to(args.device)
@@ -90,10 +97,10 @@ def main():
             image = preprocess(Image.fromarray(crop)).unsqueeze(0).to(args.device)
             with torch.inference_mode():
                 feature = model.encode_image(image).float()
-                feature /= feature.norm(dim=-1, keepdim=True)
+                feature /= feature.norm(dim=-1, keepdim=True).clamp_min(1e-8)
 
             features.append(feature.cpu().numpy()[0])
-            weights.append(max(0.05, float(mask["predicted_iou"])))
+            weights.append(float(np.clip(mask["predicted_iou"], 0.05, 1.0)))
             labels[seg & (labels < 0)] = region_id
 
         model.cpu()
@@ -155,14 +162,22 @@ def main():
     points = np.array([v[0] / v[3] for v in values])
     colors = np.array([v[1] / v[3] for v in values]).astype(np.uint8)
     features = np.array([v[2] / v[3] for v in values], dtype=np.float32)
-    features /= np.linalg.norm(features, axis=1, keepdims=True)
     observations = np.array([v[4] for v in values], dtype=np.int32)
+    quality = np.array([v[3] / v[4] for v in values], dtype=np.float32)
+    norms = np.linalg.norm(features, axis=1)
+    valid = np.isfinite(features).all(axis=1) & (norms > 1e-8)
+    points, colors, observations, quality = points[valid], colors[valid], observations[valid], quality[valid]
+    features = features[valid] / norms[valid, None]
+    if not len(points):
+        raise RuntimeError("CLIP 特征全部无效或相互抵消")
 
     np.savez_compressed(
         out / "semantic_map.npz",
         points=points, colors=colors, features=features,
-        observations=observations, clip_model="ViT-B/32",
+        observations=observations, quality=quality, clip_model="ViT-B/32",
         trajectory=str(Path(args.trajectory).resolve()),
+        trajectory_sha256=sha256(args.trajectory), coordinate_frame="trajectory_world",
+        schema_version=2, config_sha256=sha256(args.config), associations_sha256=sha256(args.associations),
         voxel_size=args.voxel_size, units="meters"
     )
     write_ply(out / "semantic_map.ply", points, colors)
