@@ -35,6 +35,7 @@ def main():
     parser.add_argument("--gaussians", required=True, help="Original or highlighted Graphdeco PLY")
     parser.add_argument("--cameras", required=True, help="cameras.json from the SAME trained model")
     parser.add_argument("--view-index", type=int, default=0, help="List index in cameras.json, not camera id")
+    parser.add_argument("--all-views", action="store_true", help="Render all cameras in image-name order; --out is a directory")
     parser.add_argument("--resolution-scale", type=float, default=2)
     parser.add_argument("--near", type=float, default=0.01)
     parser.add_argument("--far", type=float, default=100)
@@ -47,7 +48,6 @@ def main():
     cameras = json.loads(Path(args.cameras).read_text(encoding="utf-8"))
     if not 0 <= args.view_index < len(cameras):
         parser.error("--view-index is out of range")
-    parameters = camera_matrices(cameras[args.view_index], args.resolution_scale, args.near, args.far)
     ply, _ = read_gaussians(args.gaussians)
     degree = sh_degree(ply["vertex"].data)
     del ply
@@ -59,24 +59,31 @@ def main():
 
     if not torch.cuda.is_available():
         raise RuntimeError("Official Gaussian rasterization requires CUDA; use query.ply for CPU point-cloud inspection")
-    width, height, view, projection, center = parameters
     tensor = lambda value: torch.as_tensor(value, dtype=torch.float32, device="cuda")
-    camera = SimpleNamespace(
-        image_width=width, image_height=height,
-        FoVx=float(2 * np.arctan(1 / projection[0, 0])), FoVy=float(2 * np.arctan(1 / projection[1, 1])),
-        world_view_transform=tensor(view.T.copy()), full_proj_transform=tensor((projection @ view).T.copy()),
-        camera_center=tensor(center), image_name=cameras[args.view_index].get("img_name", "query"),
-    )
     pipeline = SimpleNamespace(convert_SHs_python=False, compute_cov3D_python=False, debug=False, antialiasing=False)
     gaussians = GaussianModel(degree)
     gaussians.load_ply(args.gaussians)
     background = tensor([1., 1., 1.] if args.white_background else [0., 0., 0.])
-    with torch.inference_mode():
-        rgb = render(camera, gaussians, pipeline, background)["render"]
-        pixels = (rgb.clamp(0, 1).permute(1, 2, 0).cpu().numpy() * 255).round().astype(np.uint8)
-    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-    Image.fromarray(pixels).save(args.out)
-    print(f"Rendered view {args.view_index} to {args.out}")
+    indices = sorted(range(len(cameras)), key=lambda i: cameras[i].get("img_name", str(i))) if args.all_views else [args.view_index]
+    records = []
+    for number, index in enumerate(indices):
+        width, height, view, projection, center = camera_matrices(cameras[index], args.resolution_scale, args.near, args.far)
+        camera = SimpleNamespace(
+            image_width=width, image_height=height,
+            FoVx=float(2 * np.arctan(1 / projection[0, 0])), FoVy=float(2 * np.arctan(1 / projection[1, 1])),
+            world_view_transform=tensor(view.T.copy()), full_proj_transform=tensor((projection @ view).T.copy()),
+            camera_center=tensor(center), image_name=cameras[index].get("img_name", "query"),
+        )
+        with torch.inference_mode():
+            rgb = render(camera, gaussians, pipeline, background)["render"]
+            pixels = (rgb.clamp(0, 1).permute(1, 2, 0).cpu().numpy() * 255).round().astype(np.uint8)
+        output = Path(args.out) / f"{number:05d}.png" if args.all_views else Path(args.out)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        Image.fromarray(pixels).save(output)
+        records.append({"file": output.name, "camera_index": index, "image_name": camera.image_name})
+    if args.all_views:
+        (Path(args.out) / "frames.json").write_text(json.dumps(records, indent=2), encoding="utf-8")
+    print(f"Rendered {len(indices)} view(s) to {args.out}")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,22 @@
+diff --git a/Examples/RGB-D/rgbd_tum.cc b/Examples/RGB-D/rgbd_tum.cc
+index d420da5..2e5004e 100644
+--- a/Examples/RGB-D/rgbd_tum.cc
++++ b/Examples/RGB-D/rgbd_tum.cc
+@@ -20,6 +20,7 @@
+ #include<algorithm>
+ #include<fstream>
+ #include<chrono>
++#include<cstdlib>
+ 
+ #include<opencv2/core/core.hpp>
+ 
+@@ -59,7 +60,8 @@ int main(int argc, char **argv)
+     }
+ 
+     // Create SLAM system. It initializes all system threads and gets ready to process frames.
+-    ORB_SLAM3::System SLAM(argv[1],argv[2],ORB_SLAM3::System::RGBD,true);
++    const bool use_viewer = std::getenv("ORB_SLAM3_HEADLESS") == nullptr;
++    ORB_SLAM3::System SLAM(argv[1],argv[2],ORB_SLAM3::System::RGBD,use_viewer);
+     float imageScale = SLAM.GetImageScale();
+ 
+     // Vector for tracking time statistics

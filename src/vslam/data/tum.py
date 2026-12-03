@@ -33,4 +33,4 @@ class TUMSequence:
     def read_depth(self, index):
         timestamp, relative_path = self.depth_rows[index]
         depth = cv2.imread(str(self.root / relative_path), cv2.IMREAD_UNCHANGED)
-        return timestamp, depth  # uint16, 单位 mm
+        return timestamp, depth  # uint16; TUM 原始深度 / 5000 为米。

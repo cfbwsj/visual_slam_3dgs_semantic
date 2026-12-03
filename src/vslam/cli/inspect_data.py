@@ -32,14 +32,14 @@ def main():
 
     # 4) 读首帧 RGB 与深度（注意：这里分别取各自索引 0，尚未做时间对齐）
     timestamp_rgb, image = sequence.read_rgb(0)      # image: (H, W, 3) uint8, BGR
-    timestamp_depth, depth = sequence.read_depth(0)  # depth: (H, W) uint16, 单位 mm
+    timestamp_depth, depth = sequence.read_depth(0)  # uint16，TUM 深度编码
 
     # 5) 有效深度掩码
     #    TUM 深度图中 0 表示"无有效测量"（遮挡、超量程、反光等），
     #    后续中位数统计和可视化黑屏都依赖这个掩码
     valid = depth > 0
 
-    # 6) 深度单位换算：uint16 毫米 → float32 米
+    # 6) 深度单位换算：uint16 TUM 编码 → float32 米
     #    depth_scale=5000 时，像素值 5000 对应 1 米
     #    先 astype(float32) 再除，避免 uint16 直接除产生整数截断
     depth_m = depth.astype(np.float32) / cfg["camera"]["depth_scale"]

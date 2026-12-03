@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+source "$ROOT/scripts/env.sh"
+
 SCENE=$(realpath "${1:?用法: bash scripts/run_colmap.sh 场景目录 sfm或undistort [模型编号]}")
 MODE=${2:-sfm}
 MODEL=${3:-0}
@@ -15,15 +18,18 @@ if [[ "$MODE" == "sfm" ]]; then
     --image_path "$SCENE/input" \
     --ImageReader.single_camera 1 \
     --ImageReader.camera_model OPENCV \
+    --SiftExtraction.num_threads "$BUILD_JOBS" \
     --SiftExtraction.use_gpu 0
 
   colmap exhaustive_matcher \
     --database_path "$SCENE/distorted/database.db" \
+    --SiftMatching.num_threads "$BUILD_JOBS" \
     --SiftMatching.use_gpu 0
 
   colmap mapper \
     --database_path "$SCENE/distorted/database.db" \
     --image_path "$SCENE/input" \
+    --Mapper.num_threads "$BUILD_JOBS" \
     --output_path "$SCENE/distorted/sparse"
 
   echo "SfM 完成。先检查 sparse 下的模型，再执行 undistort。"

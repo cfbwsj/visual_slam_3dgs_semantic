@@ -1,5 +1,6 @@
 import argparse
 from pathlib import Path
+import time
 
 import cv2
 import numpy as np
@@ -23,10 +24,13 @@ def main():
     parser.add_argument("--frame-stride", type=int, default=15)
     parser.add_argument("--pixel-stride", type=int, default=8)
     parser.add_argument("--voxel-size", type=float, default=0.03)
+    parser.add_argument("--clip-batch-size", type=int, default=16)
+    parser.add_argument("--keep-models-on-device", action="store_true", help="Avoid per-frame model transfers when GPU memory permits")
+    parser.add_argument("--save-previews", action="store_true", help="Save deterministic SAM region overlays")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
-    if min(args.max_frames, args.frame_stride, args.pixel_stride) < 1 or not np.isfinite(args.voxel_size) or args.voxel_size <= 0:
-        parser.error("帧数、采样间隔和体素大小必须大于零")
+    if args.max_frames < 0 or min(args.frame_stride, args.pixel_stride, args.clip_batch_size) < 1 or not np.isfinite(args.voxel_size) or args.voxel_size <= 0:
+        parser.error("max-frames=0 表示全部；采样间隔、batch size 和体素大小必须大于零")
 
     import clip
     import torch
@@ -35,6 +39,8 @@ def main():
 
     cfg = load_config(args.config)
     root, out = Path(cfg["dataset"]["root"]), Path(args.out)
+    if out.exists() and any(out.iterdir()):
+        raise FileExistsError("语义输出目录非空，请换一个目录以保留已有实验")
     out.mkdir(parents=True, exist_ok=True)
     K = make_K(cfg["camera"])
 
@@ -43,7 +49,9 @@ def main():
         raise ValueError("当前语义融合要求零畸变相机模型")
 
     times, poses = read_tum(args.trajectory)
-    rows = read_associations(args.associations)[::args.frame_stride][:args.max_frames]
+    rows = read_associations(args.associations)[::args.frame_stride]
+    if args.max_frames:
+        rows = rows[:args.max_frames]
 
     # SAM 自动生成图像区域 mask；CLIP 为每个区域提取语义特征。
     sam = sam_model_registry["vit_b"](checkpoint=args.checkpoint).eval()
@@ -54,12 +62,17 @@ def main():
         "ViT-B/32", device="cpu", download_root=args.clip_cache
     )
     model.eval()
+    if args.keep_models_on_device:
+        sam.to(args.device)
+        model.to(args.device)
 
     # 每个体素累计位置、颜色、CLIP 特征、总权重和观测次数。
     voxels = {}
     skipped_pose, frame_reports = 0, []
 
-    for row in rows:
+    started = time.perf_counter()
+    for frame_index, row in enumerate(rows):
+        frame_started = time.perf_counter()
         T_wc = nearest_pose(row[0], times, poses, tolerance=0.02)
         if T_wc is None:
             skipped_pose += 1
@@ -75,7 +88,8 @@ def main():
         sam.to(args.device)
         with torch.inference_mode():
             masks = mask_generator.generate(rgb)
-        sam.cpu()
+        if not args.keep_models_on_device:
+            sam.cpu()
 
         # 去掉过小或几乎覆盖整张图的区域，小区域优先分配重叠像素。
         masks = sorted(
@@ -83,7 +97,7 @@ def main():
             key=lambda m: m["area"]
         )[:50]
         labels = np.full(depth.shape, -1, dtype=np.int32)
-        features, weights = [], []
+        features, weights, crops = [], [], []
 
         model.to(args.device)
         for region_id, mask in enumerate(masks):
@@ -94,20 +108,31 @@ def main():
             crop[~seg[y0:y1, x0:x1]] = 127
 
             # preprocess 把 PIL 图片转成 CLIP 所需的张量；encode_image 提取图像特征。
-            image = preprocess(Image.fromarray(crop)).unsqueeze(0).to(args.device)
-            with torch.inference_mode():
-                feature = model.encode_image(image).float()
-                feature /= feature.norm(dim=-1, keepdim=True).clamp_min(1e-8)
-
-            features.append(feature.cpu().numpy()[0])
+            crops.append(preprocess(Image.fromarray(crop)))
             weights.append(float(np.clip(mask["predicted_iou"], 0.05, 1.0)))
             labels[seg & (labels < 0)] = region_id
 
-        model.cpu()
+        for start in range(0, len(crops), args.clip_batch_size):
+            image = torch.stack(crops[start:start + args.clip_batch_size]).to(args.device)
+            with torch.inference_mode():
+                feature = model.encode_image(image).float()
+                feature /= feature.norm(dim=-1, keepdim=True).clamp_min(1e-8)
+            features.extend(feature.cpu().numpy())
+
+        if not args.keep_models_on_device:
+            model.cpu()
         if not features:
             continue
 
         features = np.asarray(features, dtype=np.float32)
+        if args.save_previews:
+            preview = rgb.copy()
+            palette = np.random.default_rng(0).integers(30, 240, (len(features), 3))
+            covered = labels >= 0
+            preview[covered] = (0.55 * rgb[covered] + 0.45 * palette[labels[covered]]).astype(np.uint8)
+            preview_dir = out / "previews"
+            preview_dir.mkdir(exist_ok=True)
+            Image.fromarray(preview).save(preview_dir / f"sam_{frame_index:04d}.png")
 
         # 每隔 pixel_stride 个像素采样一次，降低反投影计算量。
         yy, xx = np.mgrid[
@@ -151,9 +176,12 @@ def main():
 
         frame_reports.append({
             "timestamp": row[0],
+            "rgb_path": row[1],
             "regions": len(features),
-            "sampled_points": len(points)
+            "sampled_points": len(points),
+            "elapsed_s": time.perf_counter() - frame_started,
         })
+        print(f"Frame {frame_index + 1}/{len(rows)}: {len(features)} regions, {len(points)} samples, {len(voxels)} voxels", flush=True)
 
     # 对每个体素的累计值求加权平均，得到语义点云。
     if not voxels:
@@ -185,6 +213,12 @@ def main():
         "fused_frames": len(frame_reports),
         "skipped_missing_pose": skipped_pose,
         "voxels": len(points),
+        "requested_frames": len(rows),
+        "elapsed_s": time.perf_counter() - started,
+        "device": args.device,
+        "clip_batch_size": args.clip_batch_size,
+        "keep_models_on_device": args.keep_models_on_device,
+        "checkpoint_sha256": sha256(args.checkpoint),
         "frame_reports": frame_reports
     })
 
