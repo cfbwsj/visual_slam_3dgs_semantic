@@ -1,168 +1,167 @@
-# Visual SLAM + 3DGS + Semantic Mapping
+# Visual SLAM · 3D Gaussian Splatting · Semantic Mapping
 
-从两帧几何、RGB-D 视觉里程计，到 ORB-SLAM3 基线、Bundle Adjustment、COLMAP/3DGS 重建、语义点云（CLIP + SAM）与语义 Gaussian 场景的增量实现。支持 SE(3)/Sim(3) 对齐、距离与观测质量加权的语义传播、文本检索、三维定位和完整 Gaussian 高亮导出。
+**从 RGB-D 图像到相机轨迹、可渲染的三维场景，再到用文字查找场景中的物体。**
 
-> 分阶段的算法说明、源码讲解、运行命令与验收标准见 **[docs/实施手册.md](docs/实施手册.md)**。
-> 本 README 面向一台**全新的云服务器**，只给出拉取项目、拉取数据集、配置环境并跑通最小流程的完整终端命令。
+本项目将自写视觉几何/RGB-D 里程计、ORB-SLAM3、COLMAP、官方 3D Gaussian Splatting（3DGS）以及 SAM + CLIP 接成可复现的离线流程。适合学习视觉 SLAM、验证跨坐标系语义融合，以及搭建可解释的三维检索原型。
 
-## 环境要求
+![输入 RGB、3DGS 重建与 monitor 文本查询高亮](docs/assets/overview.png)
 
-- Linux（Ubuntu 20.04 / 22.04 / 24.04）
-- Python 3.10（3.11 / 3.12 亦可，核心阶段均可运行）
-- 8 GB 以上内存作为小场景起点；CPU 可跑几何、对齐、关联与合成检索测试。SAM/CLIP 支持 CPU；官方 3DGS 训练及 Gaussian 渲染需要 NVIDIA GPU 和匹配的 CUDA 环境。
+*真实 TUM fr1_xyz 数据。左：输入 RGB；中：7,000 次训练后的 Gaussian 渲染；右：文本 `monitor` 命中的 Gaussian 高亮。红色表示查询选择，不是人工标注。*
 
-## 1. 拉取项目
+[完整结果分析](docs/结果分析.md) · [环境与运行指南](docs/本机运行与验收.md) · [算法实施手册](docs/实施手册.md) · [26.67 秒演示视频](docs/assets/walkthrough.mp4) · [可核对的指标 JSON](docs/results/tum_fr1_xyz.json)
+
+## 项目做了什么
+
+| 模块 | 实现与作用 | 主要输出 |
+|---|---|---|
+| 两帧几何与 BA | 特征匹配、位姿恢复、三角化、鲁棒重投影优化；独立教学分支 | 匹配图、稀疏点、重投影误差 |
+| RGB-D VO | 自写视觉里程计，作为简单基线 | TUM 格式轨迹、跟踪记录 |
+| ORB-SLAM3 | 接入上游 RGB-D SLAM，修复本机编译兼容性并支持无窗口运行 | 轨迹、与真值对齐后的 ATE |
+| COLMAP + 3DGS | 相机标定/稀疏重建、Gaussian 训练、留出视角渲染 | 模型 PLY、PSNR / SSIM / LPIPS |
+| SAM + CLIP | 图像区域分割与视觉语言特征，结合 RGB-D 和轨迹融合 | 米制语义体素地图 |
+| 语义 Gaussian | SE(3)/Sim(3) 对齐、质量加权近邻传播、文本查询 | 语义特征、连通区域位置、高亮 PLY/图像 |
+| 评价与展示 | 逐阶段校验、真实轨迹评价、静态图表和视频 | JSON、HTML 报告、MP4 |
+
+当前采用**离线模块组合与后处理语义关联**。相机追踪、Gaussian 训练、语义融合分别运行；尚未实现在线联合优化、可微语义训练或实时语义 SLAM。自写 VO 未实现回环，独立两帧 BA 也未接入 VO 后端。
+
+## 数据如何流动
+
+```mermaid
+flowchart TD
+    A["TUM RGB-D + 时间戳"] --> B["关联与数据检查"]
+    B --> C["自写 RGB-D VO / ORB-SLAM3"]
+    C --> D["轨迹与 ATE 评价"]
+    B --> E["SAM 区域 + CLIP 特征 + 深度"]
+    C --> E
+    E --> F["米制语义体素地图"]
+    A --> G["RGB 选帧 → COLMAP"]
+    G --> H["3DGS 训练与留出视角评估"]
+    G --> I["相机对应 → Sim(3) 对齐"]
+    C --> I
+    H --> J["Gaussian 中心到语义地图的近邻关联"]
+    I --> J
+    F --> J
+    J --> K["文本查询 → 三维定位 → Gaussian 高亮"]
+    D --> L["指标 / 图表 / HTML / 视频"]
+    H --> L
+    K --> L
+    B --> M["两帧几何 + BA：独立验证分支"]
+```
+
+## 实际效果
+
+2026-12-02 在 **Ubuntu 24.04 / RTX 4090 D 24 GB / CUDA 11.8 / PyTorch 2.5.1 cu118** 上完成真实数据流程。使用 TUM `freiburg1_xyz`：798 张 RGB、798 张深度图，关联得到 792 对；选 80 张 RGB 做 COLMAP，3DGS 外观训练 70 张、留出评价 10 张；语义建图使用覆盖全序列的 53 帧。
+
+| 评价项 | 实测结果 | 含义与边界 |
+|---|---:|---|
+| 自写 VO ATE RMSE | 5.54 cm | 与 ORB 使用相同 790 个可关联真值的位姿 |
+| ORB-SLAM3 ATE RMSE | **1.096 cm** | SE(3) 刚性对齐，无尺度校正/误差点剔除 |
+| COLMAP 注册 / 坐标对齐 | 80/80；6.29 mm | 后者是拟合残差，不是独立定位精度 |
+| 3DGS，7,000 次 | **24.28 dB / 0.867 / 0.124** | 依次为 PSNR ↑ / SSIM ↑ / LPIPS ↓，10 视角均值 |
+| 最差留出视角 PSNR | **11.73 dB** | 存在明显空洞和模糊，不能只看平均值 |
+| 语义特征覆盖率 | **50.38%** | 124,906 / 247,944 个 Gaussian；不是准确率 |
+| 工程验证 | 25 项 CPU 测试通过 | 另完成真实模型推理、训练、渲染和产物检查 |
+
+**轨迹结果较好，重建效果不均匀，语义检索目前属于定性原型。** 仅验证一个序列，没有独立语义标注，也没有跨场景或多次重复实验。
+
+### 轨迹精度
+
+![VO 与 ORB-SLAM3 的逐位姿误差、RMSE、中位数和最大误差](docs/assets/trajectory_accuracy.png)
+
+在本次运行和相同评价协议下，ORB-SLAM3 的 ATE RMSE 比简单 VO 低约 80.2%。这反映两套系统在此序列的差异，不是本项目新算法相对 ORB-SLAM3 的提升。
+
+### 渲染质量：展示全部留出视角
+
+![3,000 与 7,000 次训练快照在全部 10 个留出视角的指标](docs/assets/rendering_metrics.png)
+
+7,000 次相对 3,000 次快照，平均 LPIPS 改善，但平均 PSNR/SSIM 略降；`000080.png` 的 PSNR 从 16.02 降到 11.73 dB。以下同时展示最差与最好视角，选择规则为 7,000 次模型的逐视角 PSNR。
+
+![最差和最好视角的原图、3,000 次与 7,000 次重建](docs/assets/reconstruction_cases.png)
+
+这是**同一训练过程的两个快照**，并非独立训练预算实验。COLMAP 位姿和稀疏初始化使用全部 80 张图，3DGS 外观损失使用其中 70 张；因此上述结果属于已知相机/场景几何条件下的留出视角渲染评价，不能解读为完全未见图像参与的端到端重建测试。完整数值见 [逐视角 CSV](docs/results/per_view.csv)。
+
+### 文字查询与三维高亮
+
+![monitor、keyboard、chair 在三个视角的真实查询结果](docs/assets/semantic_queries.png)
+
+`monitor` / `keyboard` / `chair` 分别选中 16,305 / 10,359 / 85 个 Gaussian 中心。显示器和键盘具有可辨识响应，但有边界扩散和内部缺失；椅子的响应很少。计数不是物体数量，CLIP 相似度不是校准概率，连通区域也不等于真实实例。当前没有可报告的真实语义 precision / recall / IoU。
+
+## 快速开始
+
+以下命令在仓库根目录执行。完整 GPU 流程需要额外的第三方源码、CUDA 扩展及模型权重；CPU 最小流程可先独立验证。
+
+### 1. 安装核心环境并下载数据
 
 ```bash
-cd ~
-# HTTPS（公开仓库可直接用；私有仓库需配置 Personal Access Token）
 git clone https://github.com/cfbwsj/visual_slam_3dgs_semantic.git
 cd visual_slam_3dgs_semantic
 
-# 或使用 SSH（需先在 GitHub 配置 SSH key）：
-# git clone git@github.com:cfbwsj/visual_slam_3dgs_semantic.git
-```
-
-## 2. 拉取数据集（TUM RGB-D freiburg1_xyz）
-
-```bash
-mkdir -p data/raw/tum
-cd data/raw/tum
-
-# 约 448 MB；解压后目录为 rgbd_dataset_freiburg1_xyz/
-wget https://vision.in.tum.de/rgbd/dataset/freiburg1/rgbd_dataset_freiburg1_xyz.tgz
-tar -xzf rgbd_dataset_freiburg1_xyz.tgz
-
-cd -
-```
-
-解压后目录结构与 `configs/vo_rgbd.yaml`、`configs/tum_fr1.yaml` 中的 `dataset.root` 一致：
-
-```text
-data/raw/tum/rgbd_dataset_freiburg1_xyz/
-├── rgb.txt          # RGB 时间戳索引
-├── depth.txt        # 深度时间戳索引
-├── groundtruth.txt  # 真实轨迹（T_wc）
-├── rgb/
-└── depth/
-```
-
-## 3. 配置 Python 环境
-
-```bash
-# Ubuntu 22.04/24.04 安装系统 Python 与基础工具（已有可跳过）
-sudo apt update
-sudo apt install -y python3 python3-venv python3-pip git wget build-essential
-
-cd ~/visual_slam_3dgs_semantic
-
-# 创建并激活虚拟环境
+# 使用 Python 3.10～3.12；本次验证版本为 3.12.3。
 python3 -m venv .venv
 source .venv/bin/activate
-
-# 安装 CPU 几何和语义融合依赖（包括 plyfile；不安装大模型）
 python -m pip install --upgrade pip
-python -m pip install -r requirements-fusion.txt
-python -m pip install -e .
-```
-
-> Python 需为 3.10～3.12。Ubuntu 20.04 默认 Python 3.8，需先配置新版本；已有 uv 时可用下面命令创建 Python 3.10 环境：
-> `uv venv --python 3.10 .venv && source .venv/bin/activate && uv pip install --python .venv/bin/python -r requirements-fusion.txt -e .`
-
-## 4. 跑通最小流程（自写 RGB-D VO）
-
-```bash
-source .venv/bin/activate
-
-# 单元测试
+python -m pip install -r requirements-fusion.txt -e .
 python -m pytest tests/ -q
 
-# 生成 RGB 与深度的时间关联
+# 需 curl；支持续传并校验归档 SHA256。
+bash scripts/download_data.sh
+```
+
+### 2. CPU 最小流程
+
+```bash
 python -m vslam.data.association \
   --root data/raw/tum/rgbd_dataset_freiburg1_xyz \
   --out data/processed/tum_fr1/associations.txt
-
-# 先跑 10 帧验证环境
 python -m vslam.cli.run_vo --config configs/vo_rgbd.yaml \
   --associations data/processed/tum_fr1/associations.txt \
-  --max-frames 10 --out outputs/stage02/vo_10
+  --max-frames 0 --out outputs/vo_example
+python -m vslam.evaluation.evaluate_trajectory \
+  --trajectory outputs/vo_example/trajectory_tum.txt \
+  --groundtruth data/raw/tum/rgbd_dataset_freiburg1_xyz/groundtruth.txt \
+  --out outputs/vo_example
 
-# 跑完整序列并绘制轨迹
-python -m vslam.cli.run_vo --config configs/vo_rgbd.yaml \
-  --associations data/processed/tum_fr1/associations.txt \
-  --max-frames 0 --out outputs/stage02/vo_full
-
-python -m vslam.evaluation.plot_trajectory \
-  --trajectory outputs/stage02/vo_full/trajectory_tum.txt \
-  --out outputs/stage02/vo_full/trajectory.png
+# 无需数据集/大模型的合成语义融合演示，独立检查接口与坐标约定。
+python -m vslam.semantic.demo --out outputs/synthetic_example
 ```
 
-输出位于 `outputs/stage02/vo_full/`：`trajectory_tum.txt`（TUM 轨迹）、`trajectory.png`（轨迹图）、`tracking.csv`（逐帧匹配数/内点/重投影误差）、`report.json`（覆盖率）。
+### 3. GPU 完整流程
 
-## 5. 可选组件
-
-以下组件按需安装，完整命令与参数说明见 [docs/实施手册.md](docs/实施手册.md) 对应章节。
-
-### 5.1 ORB-SLAM3 基线（第 4 节）
+先按 [环境与运行指南](docs/本机运行与验收.md#从新机器准备完整-gpu-环境) 准备 CUDA 11.8、GCC 11、uv、COLMAP、五个第三方源码仓库和 SAM/CLIP 权重，再执行：
 
 ```bash
-sudo apt install -y cmake pkg-config libopencv-dev libeigen3-dev \
-  libglew-dev libgl1-mesa-dev libegl1-mesa-dev libx11-dev \
-  libjpeg-dev libpng-dev libepoxy-dev
-
-git clone --recursive --branch v0.6 \
-  https://github.com/stevenlovegrove/Pangolin.git third_party/Pangolin
-git clone https://github.com/UZ-SLAMLab/ORB_SLAM3.git third_party/ORB_SLAM3
-
+bash scripts/setup_gpu.sh
+source scripts/env.sh
 bash scripts/build_orbslam3.sh
-bash scripts/run_orbslam3.sh
+
+# 每次使用新的输出目录。默认 4 线程，BUILD_JOBS 只允许 1～8。
+bash scripts/run_pipeline.sh outputs/reproduce_01 7000
+python3 -m http.server 8765 --bind 127.0.0.1 \
+  --directory outputs/reproduce_01/report
 ```
 
-### 5.2 COLMAP（第 6 节）
+浏览器访问 `http://127.0.0.1:8765/`，查看本次运行的报告、图像和视频。完整产物位于指定的运行目录，日志为 `pipeline.log`。首次安装与运行会下载数据、预训练模型和评估权重，请预留相应磁盘空间与网络访问。
 
-```bash
-sudo apt install -y colmap
+## 目录与复现资料
+
+```text
+configs/                相机参数、VO 配置、三方源码版本
+src/vslam/              数据、几何、VO、优化、重建、语义与评价模块
+scripts/                安装、构建、下载、全流程及公开图表导出入口
+tests/                  CPU 单元与合成流程测试
+docs/assets/            README 使用的真实结果图表与演示视频
+docs/results/           数值快照、全部留出视角指标、来源文件哈希
 ```
 
-### 5.3 3DGS（第 6 节，需 CUDA 11.8）
+- [结果分析](docs/结果分析.md)：评价协议、优势、失败案例、性能限制和优化优先级。
+- [本机运行与验收](docs/本机运行与验收.md)：安装、已修复问题、版本与实际运行记录。
+- [实施手册](docs/实施手册.md)：逐阶段原理、接口、命令和历史验证记录。
+- [图表与数据说明](docs/results/README.md)：如何从本地原始产物重新导出公开资料。
 
-```bash
-git clone --recursive https://github.com/graphdeco-inria/gaussian-splatting.git \
-  third_party/gaussian-splatting
-# PyTorch 2.5.1 cu118 与 CUDA 扩展编译见 docs/实施手册.md 6.4
-```
+`data/`、`outputs/`、`checkpoints/`、`third_party/`、`.venv/`、`.local/` 不纳入 Git；仓库展示图表是单独导出的轻量结果。运行数据与模型需按指南自行生成。后续重点是定位异常重建视角、补充独立语义评价、加入可见性约束及压缩语义特征。
 
-### 5.4 语义点云 SAM + CLIP（第 7 节）
+## 数据与上游项目
 
-```bash
-git clone https://github.com/facebookresearch/segment-anything.git third_party/segment-anything
-git clone https://github.com/openai/CLIP.git third_party/CLIP
-# 依赖安装与 SAM 权重下载见 docs/实施手册.md 7.1
-```
+感谢 [ORB-SLAM3](https://github.com/UZ-SLAMLab/ORB_SLAM3)、[COLMAP](https://github.com/colmap/colmap)、[3D Gaussian Splatting](https://github.com/graphdeco-inria/gaussian-splatting)、[SAM](https://github.com/facebookresearch/segment-anything)、[CLIP](https://github.com/openai/CLIP) 和 [Pangolin](https://github.com/stevenlovegrove/Pangolin)。相应核心算法和预训练权重来自上游，本仓库提供流程集成、自写基础模块、坐标对齐、语义传播与评价工具；使用时请遵守各自许可证。
 
-
-## 6. 语义 Gaussian：先独立测试，再接入真实场景
-
-不需要 GPU、数据集或 CLIP/SAM 权重的完整 CPU 演示：
-
-```bash
-source .venv/bin/activate
-python -m pytest tests/ -q
-python -m vslam.semantic.demo --out outputs/stage07/synthetic_v1
-cat outputs/stage07/synthetic_v1/validation.json
-```
-
-它通过实际命令入口依次执行相机对齐、近邻关联、语义传播、查询和 Gaussian 高亮导出。合成数据预期恢复尺度 1.7、14/16 相机内点、177/190 个有效 Gaussian、57 个目标；这些数值只用于工程验证，不表示真实 CLIP 的准确率。重跑时使用新的输出目录。
-
-真实场景按[实施手册第 8 节](docs/实施手册.md#8-阶段-7语义-gaussian-融合与查询)操作：
-
-1. 使用最终 ORB-SLAM3/VO 轨迹重建语义地图，记录轨迹哈希与坐标单位。
-2. `vslam.cli.align_scene`：通过 `frames.csv` 建立 COLMAP 相机与轨迹对应，估计 SE(3)/Sim(3)。
-3. `vslam.semantic.attach_gaussians`：将 Gaussian 中心变换到语义世界做匹配，保留原始 Gaussian 几何及全部外观属性。
-4. `vslam.semantic.query`：文本检索、连通区域定位，导出得分、米制点云与可渲染的 `highlighted.ply`。
-5. `vslam.semantic.render_query`：使用同一训练模型的 `cameras.json` 和官方 CUDA 渲染器观察高亮。
-6. `vslam.semantic.evaluate_query`：使用独立人工标注计算 precision、recall、IoU 和覆盖率。
-
-语义特征存放在独立的 `features.npy`，按原始 PLY 行序关联。更换训练模型或优化后轨迹，需要重建相关产物。完整字段、参数、逐模块调试、验收与排错命令均在手册中。
-
-当前 CPU 测试与合成实验已验证；真实 CLIP/SAM 效果和 CUDA 渲染需要场景数据、模型权重及对应运行环境继续验收。当前采用后处理语义关联，尚未实现端到端可微语义训练。
+图像与演示基于 [TUM RGB-D Benchmark](https://cvg.cit.tum.de/data/datasets/rgbd-dataset)，由 J. Sturm、N. Engelhard、F. Endres、W. Burgard、D. Cremers 等提供，数据许可为 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。展示内容经过缩放、重建渲染、着色和拼图。数据集参考：*A Benchmark for the Evaluation of RGB-D SLAM Systems*, IROS 2012。

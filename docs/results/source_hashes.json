@@ -1,0 +1,23 @@
+{
+  "relative_to": "local full_run directory (raw outputs not committed)",
+  "sha256": {
+    "validation.json": "f710044d7234095437133557a8ccc55428ad2fcf85549483c50771a347195c7c",
+    "input/data_report.json": "8e2b83d3514105d2fb4e2249c8409415dc3e6eddb9ba6196da0cdb25cf8868bb",
+    "3dgs/results.json": "9d7dc3cec54203099cebecb188631cb7fb425812c0880f4af26941428d9c151b",
+    "3dgs/per_view.json": "e43875ad2cfc703baec3e58061a295a186b31c54bc34506aab391e9837798ae7",
+    "3dgs/cameras.json": "bb5248bd02b5a192a9e81df5331902a17984b965f2d9a436bcacd36b8137ff09",
+    "scene/frames.csv": "65ee73dc3ae36dafff78cb470432bc1a1b391e73f79ee32b0ce213cfbedb4c13",
+    "vo/evaluation.json": "dd2c3ca90dfe512d277a0bda76cc7745609caf42a2b8f1c4839f97d946e6b18b",
+    "orbslam3/evaluation.json": "78e6da7c45e869a508079ece8c02d9c4ced0a840e49006bfa0bf31c860f75e5d",
+    "vo/evaluation.npz": "5d6afdecff515a9effbe15cd459f15d821e7a70e7d472ba56dec4267747d31b0",
+    "orbslam3/evaluation.npz": "4fc0565b3352de05458bd04be5e083abe2c08d4fdbe88c757e1bd88311baee13",
+    "alignment.json": "1b65d4d8b3f1e6124bb65305ff7d9433ad854bda1637c0487f290fee9f728dd7",
+    "geometry/report.json": "1e061c54c317556b6bf74d394f4104e5a070c6a3986697ffbf976b2cde257c83",
+    "ba/report.json": "49f4955df6d4ed8ac6393772133bd9bb9b9d7a217ec6e778861f83cd547d5cdf",
+    "semantic/report.json": "2cd9eb210bb9987e4d23fd464ee7f6b5139a13fb7c794f72461c83c9c396d84d",
+    "semantic_gaussians/report.json": "ea3cfce6bc3a6d4e12b3e48e0b94a6259f6327a43472109b48bc33fffd7f1ce4",
+    "query_monitor/report.json": "9b5898f892ba398d82a8926208db5ce5139b3b52e587fd762b36d80a4a9c330e",
+    "query_keyboard/report.json": "80ce3e15ef7df8cfebf2dffeebd536187d074614f17a854b91ada2a661752dd2",
+    "query_chair/report.json": "61a75a6d18c21f7ee4926a36f7b83e864888c907d2d41a9426bece4e685275d8"
+  }
+}
